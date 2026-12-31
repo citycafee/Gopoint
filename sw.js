@@ -1,6 +1,6 @@
 /* Go!point service worker — network-first so the installed app always updates.
    Bump VERSION whenever app shell files change significantly. */
-const VERSION = 'v3';
+const VERSION = 'v4';
 const CACHE = 'gopoint-' + VERSION;
 const PRECACHE = ['./', './index.html', './driver.html', './admin.html', './styles.css', './manifest.json', './favicon.ico', './apple-touch-icon.png', './icon-192.png', './icon-512.png', './icon-192-maskable.png', './icon-512-maskable.png', './rider.jpg'];
 

@@ -1141,6 +1141,10 @@ pointer-events: none; border: 1px solid rgba(255, 255, 255, 0.08);
 .fp-loc-body strong { color: #202124; }
 .fp-loc-reset-hint { margin-top: 10px; padding: 8px 10px; background: #fff8e1; border: 1px solid #fde68a; border-radius: 8px; font-size: 12px; color: #92400e; line-height: 1.55; text-align: left; }
 .fp-loc-reset-hint strong { color: #78350f; }
+.fp-loc-pending { display: inline-flex; align-items: center; gap: 8px; color: #202124; font-weight: 600; }
+.fp-loc-spinner { width: 13px; height: 13px; border-radius: 50%; border: 2px solid #dadce0; border-top-color: #1a73e8; animation: fpLocSpin 0.8s linear infinite; flex-shrink: 0; }
+.fp-loc-pending-sub { margin-top: 6px; font-size: 12px; color: #5f6368; }
+.fp-loc-btn:disabled { opacity: 0.55; cursor: default; }
 .fp-loc-features { padding: 0 16px 12px 68px; display: flex; flex-direction: column; gap: 8px; }
 .fp-loc-feature { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #3c4043; line-height: 1.3; }
 .fp-loc-feature i { width: 28px; height: 28px; border-radius: 8px; background: #f1f3f4; display: flex; align-items: center; justify-content: center; font-size: 12px; color: #5f6368; flex-shrink: 0; }
@@ -3432,6 +3436,7 @@ function fpHasAllowedLocation() {
 function fpShowLocationError(msg, hint) {
   const overlay = document.getElementById('fpLocationOverlay');
   if (!overlay) return;
+  fpSetLocPending(false);
   const actionsEl = overlay.querySelector('.fp-loc-actions');
   if (actionsEl) actionsEl.style.display = 'flex';
   const bodyEl = overlay.querySelector('.fp-loc-body');
@@ -3469,6 +3474,7 @@ function fpShowLocationOverlay() {
     const detectedAddr = document.getElementById('fpLocDetectedAddress');
     const bodyEl = overlay.querySelector('.fp-loc-body');
     const actionsEl = overlay.querySelector('.fp-loc-actions');
+    fpSetLocPending(false); // reset "Asking…" label + disabled state from a prior attempt
 
     if (detectedArea) {
       if (detectedEl && detectedAddr) { detectedEl.style.display = 'flex'; detectedAddr.textContent = detectedArea; }
@@ -3488,6 +3494,42 @@ function fpShowLocationOverlay() {
   }
 }
 
+// Pending state shown while the native browser permission dialog is on screen.
+// The old code hid both buttons and printed "…then tap Allow" — leaving the user
+// with no Allow button to tap, which looked like a dead click.
+function fpSetLocPending(pending) {
+  const overlay = document.getElementById('fpLocationOverlay');
+  if (!overlay) return;
+  const actionsEl = overlay.querySelector('.fp-loc-actions');
+  const allowBtn = overlay.querySelector('.fp-loc-actions .fp-loc-btn:not(.fp-loc-btn-block)');
+  const blockBtn = overlay.querySelector('.fp-loc-actions .fp-loc-btn-block');
+  const bodyEl = overlay.querySelector('.fp-loc-body');
+  const detectedEl = document.getElementById('fpLocDetected');
+  if (detectedEl) detectedEl.style.display = 'none';
+  if (!actionsEl || !bodyEl) return;
+  actionsEl.style.display = 'flex';
+  if (blockBtn) blockBtn.style.display = pending ? 'none' : '';
+  if (allowBtn) { allowBtn.disabled = !!pending; allowBtn.textContent = pending ? 'Asking…' : 'Allow'; }
+  if (pending) {
+    bodyEl.innerHTML = '<span class="fp-loc-pending"><span class="fp-loc-spinner"></span>Opening your browser\'s location dialog…</span>' +
+      '<div class="fp-loc-pending-sub">Tap <b>Allow</b> in the location window Go!point just opened.</div>';
+  }
+}
+
+// Reads the browser-level geolocation permission so we can tell apart
+// "user blocked this site" (prompt can never reopen) from "GPS is off".
+function fpQueryGeoPermission(cb) {
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      navigator.permissions.query({ name: 'geolocation' })
+        .then((st) => cb(st && st.state ? st.state : null))
+        .catch(() => cb(null));
+      return;
+    }
+  } catch (e) { /* Safari/older browsers throw on this query */ }
+  cb(null);
+}
+
 function fpRequestLocation() {
   if (window._fpLocRequesting) return;
   const overlay = document.getElementById('fpLocationOverlay');
@@ -3497,19 +3539,14 @@ function fpRequestLocation() {
     return;
   }
   window._fpLocRequesting = true;
-  if (overlay) {
-    const actionsEl = overlay.querySelector('.fp-loc-actions');
-    if (actionsEl) actionsEl.style.display = 'none';
-    const bodyEl = overlay.querySelector('.fp-loc-body');
-    if (bodyEl) bodyEl.innerHTML = '⚠️ <b>Turn ON Location/GPS first</b>, then tap Allow.<br>Go!point needs your location for delivery, nearby restaurants, and rider tracking.';
-    const detectedEl = document.getElementById('fpLocDetected');
-    if (detectedEl) detectedEl.style.display = 'none';
-    overlay.classList.add('active');
-  }
+  fpSetLocPending(true);
+  if (overlay) overlay.classList.add('active');
   // No timers here: the browser prompt must fire inside the click gesture (iOS/Safari rejects it otherwise).
+  try {
   navigator.geolocation.getCurrentPosition(
     (pos) => {
       window._fpLocRequesting = false;
+      fpSetLocPending(false);
       if (overlay) overlay.classList.remove('active');
       localStorage.setItem('gopoint_loc_permitted', '1');
       localStorage.removeItem('gopoint_loc_skipped');
@@ -3527,27 +3564,49 @@ function fpRequestLocation() {
     },
     (err) => {
       window._fpLocRequesting = false;
+      fpSetLocPending(false);
       localStorage.removeItem('gopoint_loc_permitted');
-      localStorage.setItem('gopoint_loc_skipped', '1');
-      if (err.code === err.PERMISSION_DENIED) {
-        showAppToast('⚠️ Location access is required. Please allow location to use Go!point.');
-        fpShowLocationError(
-          'Location access is blocked. Go!point needs your location for delivery — tap Allow to try again.',
-          '<strong>Already blocked this site before?</strong> The browser stops asking and denies it silently. Tap the <strong>🔒 or ⚙ icon</strong> next to the address bar → <strong>Site settings → Location → Allow</strong>, then reload this page. (iPhone: Settings → Safari → Location → Allow.)'
-        );
-      } else if (err.code === err.POSITION_UNAVAILABLE) {
-        showAppToast('⚠️ Device GPS is turned off');
-        fpShowLocationError('Your GPS is turned off. Please enable Location/GPS, then tap Allow to continue.');
-        showGpsOverlay();
-      } else {
-        // Timeout or other error — treat as likely GPS off
-        showAppToast('⚠️ Location request timed out — check if GPS is ON');
-        fpShowLocationError('Location request timed out. Please ensure Location/GPS is turned ON, then tap Allow to try again.');
-        showGpsOverlay();
+      const code = err ? err.code : 0;
+      if (code === 1) { // GeolocationPositionError.PERMISSION_DENIED
+        // Distinguish "browser permanently blocked this site" (the dialog can
+        // never reopen) from "user dismissed the dialog" (retry works).
+        fpQueryGeoPermission((state) => {
+          if (state === 'denied') {
+            localStorage.setItem('gopoint_loc_skipped', '1');
+            showAppToast('⚠️ Location is blocked for this site');
+            fpShowLocationError(
+              'Location access is blocked for Go!point — tap Allow to try again.',
+              '<strong>The browser is remembering an earlier "Block",</strong> so it stops asking and denies silently. Tap the <strong>🔒 or ⚙ icon</strong> next to the address bar → <strong>Site settings → Location → Allow</strong>, then reload this page. (iPhone: Settings → Safari → Location → Allow.)'
+            );
+          } else {
+            showAppToast('⚠️ Please tap Allow in the location window');
+            fpShowLocationError(
+              'Location access was not granted. Go!point needs your location for delivery — tap Allow to open the location window again.',
+              'Choose <strong>Allow</strong> in the dialog. If it never appears, turn <strong>Location / GPS ON</strong> in your device settings first.'
+            );
+          }
+        });
+        return;
       }
+      // POSITION_UNAVAILABLE (2) / TIMEOUT (3): permission is fine, the device
+      // simply has no fix — GPS is off or the signal is too weak.
+      localStorage.setItem('gopoint_loc_skipped', '1');
+      showAppToast('⚠️ Device GPS is turned off');
+      if (overlay) overlay.classList.remove('active');
+      showGpsOverlay();
     },
-    { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+    // 8s was shorter than it takes to read and answer the native dialog, so the
+    // timeout fired while the prompt was still open and flashed a false
+    // "GPS is turned off" modal on top of it.
+    { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
   );
+  } catch (e) {
+    // Never leave _fpLocRequesting stuck true — that would make Allow dead forever.
+    window._fpLocRequesting = false;
+    fpSetLocPending(false);
+    showAppToast('⚠️ Your browser blocked the location request');
+    fpShowLocationError('Go!point could not open the location window. Reload the page and tap Allow again.');
+  }
 }
 
 function fpSkipLocation() {
@@ -3594,12 +3653,27 @@ function showGpsOverlay() {
 function closeGpsOverlay() {
   const overlay = document.getElementById('fpGpsOverlay');
   if (overlay) overlay.classList.remove('active');
+  // The app stays locked until location is allowed — bring the prompt back
+  // instead of leaving the customer staring at a blank gate.
+  const loc = document.getElementById('fpLocationOverlay');
+  if (loc && !fpHasAllowedLocation()) loc.classList.add('active');
 }
 
 function retryLocationAfterGps() {
   closeGpsOverlay();
   fpRequestLocation();
 }
+
+// A web page cannot open the device's Location settings itself. So when the
+// customer comes back after switching GPS on, re-run the request automatically
+// and the location window activates without needing another tap.
+document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState !== 'visible') return;
+  const gps = document.getElementById('fpGpsOverlay');
+  if (!gps || !gps.classList.contains('active')) return;
+  if (window._fpLocRequesting) return;
+  setTimeout(function () { if (!window._fpLocRequesting) retryLocationAfterGps(); }, 500);
+});
 
 // ─── LOCATION CONFIRMATION OVERLAY REMOVED ───
 // The "Location Detected" interstitial was removed; the flow now proceeds
