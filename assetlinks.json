@@ -1,0 +1,10 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "app.vercel.gopoint.driver",
+    "sha256_cert_fingerprints": [
+      "E4:DB:47:06:A2:1E:69:CB:03:23:54:21:99:F5:AF:D7:5E:27:06:63:3E:B6:58:4C:75:AD:50:2E:CC:0F:6B:CB"
+    ]
+  }
+}]
